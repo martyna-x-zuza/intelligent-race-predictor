@@ -31,21 +31,21 @@ class Metrics:
     median_ape_pct: float
 
 
-def evaluate(y_true: FloatArray, y_pred: FloatArray) -> Metrics:
+def evaluate(actual: FloatArray, predicted: FloatArray) -> Metrics:
     """Compute the regression metrics of a prediction.
 
     Args:
-        y_true: True values; all must be positive.
-        y_pred: Predicted values, same shape as ``y_true``.
+        actual: True values; all must be positive.
+        predicted: Predicted values, same shape as ``actual``.
 
     Returns:
-        The metrics of ``y_pred`` against ``y_true``.
+        The metrics of ``predicted`` against ``actual``.
 
     Raises:
-        DataValidationError: If the arrays are empty, differ in shape or ``y_true`` has a
+        DataValidationError: If the arrays are empty, differ in shape or ``actual`` has a
             non-positive value (percentage errors are then undefined).
     """
-    true, pred = np.asarray(y_true, dtype=float), np.asarray(y_pred, dtype=float)
+    true, pred = np.asarray(actual, dtype=float), np.asarray(predicted, dtype=float)
     if true.shape != pred.shape or true.size == 0:
         raise DataValidationError(f"cannot compare shapes {true.shape} and {pred.shape}")
     if (true <= 0).any():

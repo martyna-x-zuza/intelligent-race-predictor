@@ -68,5 +68,5 @@ def test_read_skips_undated_and_invalid_rows(
     path = write_csv("tiny.csv", "day,km", ["2024-01-01,5", "none,5", "2024-01-03,-1"])
     with caplog.at_level(logging.WARNING):
         activities = list(_TinySource().read(path, "a1"))
-    assert [a.distance_m for a in activities] == [5_000.0]
+    assert [activity.distance_m for activity in activities] == [5_000.0]
     assert "skipped 2 unreadable row(s)" in caplog.text

@@ -7,6 +7,7 @@ from race_predictor.evaluation import (
     AVAILABLE_FACTORIES,
     DEFAULT_FACTORIES,
     EvaluationParams,
+    EvaluationProtocol,
     chronological_split,
     compare_models,
     evaluate,
@@ -34,18 +35,18 @@ def test_evaluate() -> None:
 
 
 @pytest.mark.parametrize(
-    ("y_true", "y_pred"), [([], []), ([1.0], [1.0, 2.0]), ([0.0, 1.0], [1.0, 1.0])]
+    ("actual", "predicted"), [([], []), ([1.0], [1.0, 2.0]), ([0.0, 1.0], [1.0, 1.0])]
 )
-def test_evaluate_rejects_invalid_input(y_true: list[float], y_pred: list[float]) -> None:
+def test_evaluate_rejects_invalid_input(actual: list[float], predicted: list[float]) -> None:
     with pytest.raises(DataValidationError):
-        evaluate(np.array(y_true), np.array(y_pred))
+        evaluate(np.array(actual), np.array(predicted))
 
 
 def test_chronological_split_holds_out_each_athletes_latest_races() -> None:
-    ds = make_dataset(n=40)  # 8 athletes, 5 races each
-    train, test = chronological_split(ds)
+    dataset = make_dataset(n=40)  # 8 athletes, 5 races each
+    train, test = chronological_split(dataset)
     assert len(test) == 8 and len(set(train) | set(test)) == 40
-    for athlete, races in ds.meta.groupby("athlete_id"):
+    for athlete, races in dataset.meta.groupby("athlete_id"):
         held_out = races.index.intersection(test.tolist())
         assert len(held_out) == 1, athlete
         assert races.loc[held_out, "race_date"].iloc[0] == races["race_date"].max()
@@ -57,32 +58,34 @@ def test_chronological_split_rejects_bad_fractions() -> None:
 
 
 def test_grouped_splits_never_share_an_athlete() -> None:
-    ds = make_dataset()
-    folds = list(grouped_splits(ds, n_splits=4))
+    dataset = make_dataset()
+    folds = list(grouped_splits(dataset, n_splits=4))
     assert len(folds) == 4
-    athletes = ds.meta["athlete_id"]
+    athletes = dataset.meta["athlete_id"]
     for train, test in folds:
         assert not set(athletes.iloc[train]) & set(athletes.iloc[test])
-    assert sorted(np.concatenate([test for _, test in folds])) == list(range(len(ds)))
+    assert sorted(np.concatenate([test for _, test in folds])) == list(range(len(dataset)))
 
 
 def test_grouped_splits_use_fewer_folds_with_few_athletes() -> None:
-    ds = make_dataset(n=10)
-    small = ds.subset(np.flatnonzero(ds.meta["athlete_id"].isin(["a0", "a1"])))
+    dataset = make_dataset(n=10)
+    small = dataset.subset(np.flatnonzero(dataset.meta["athlete_id"].isin(["a0", "a1"])))
     assert len(list(grouped_splits(small, n_splits=5))) == 2
 
 
 def test_protocol_predictions_cover_both_protocols() -> None:
-    ds = make_dataset()
-    results = {name: (pred, idx) for name, pred, idx in protocol_predictions(ds, RiegelBaseline)}
-    assert set(results) == {"chronological", "grouped-CV"}
-    pred, idx = results["grouped-CV"]
-    assert len(pred) == len(idx) == len(ds)  # every race predicted exactly once
+    dataset = make_dataset()
+    results = {
+        name: (pred, idx) for name, pred, idx in protocol_predictions(dataset, RiegelBaseline)
+    }
+    assert set(results) == set(EvaluationProtocol)
+    pred, idx = results[EvaluationProtocol.GROUPED_CV]
+    assert len(pred) == len(idx) == len(dataset)  # every race predicted exactly once
 
 
 def test_compare_models_table() -> None:
     table = compare_models(make_dataset(), {"Riegel": RiegelBaseline})
-    assert table["protocol"].tolist() == ["chronological", "grouped-CV"]
+    assert table["protocol"].tolist() == list(EvaluationProtocol)
     assert {"mae_time_min", "mape_pct", "median_ape_pct", "fit_s"} <= set(table.columns)
     assert (table["fit_s"] >= 0).all()
 

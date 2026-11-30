@@ -123,7 +123,7 @@ make the base class generate lazily."
 **Say:**
 - "A classic ML bug: training and the app clean data with different code. A fix goes into one
   and the model sees differently prepared data in production."
-- `Step` (ABC with `apply(df) -> df`) and `Pipeline`: "Every step takes a table and returns a
+- `Step` (ABC with `apply(activities) -> activities`) and `Pipeline`: "Every step takes a table and returns a
   new one, never modifying its input. That makes each step testable alone, reorderable and
   switchable."
 - `Pipeline` has `__len__` and `__iter__` (so `for step in pipeline` works) and a readable
@@ -131,11 +131,11 @@ make the base class generate lazily."
 - `cleaning_pipeline(purpose)`: "One function builds both chains. They share the first steps
   and differ only where they must: prediction keeps rows without heart rate and imputes gaps
   *after* race detection, so imputed values can never make a run look like a race."
-- `Literal["train", "predict"]` and the bare `*` in the signature: "mypy rejects a typo like
-  `"serve"`; we also check at runtime, because users are not type-checked. The `*` makes
+- `Purpose(StrEnum)` and the bare `*` in the signature: "mypy rejects a typo like
+  `Purpose.SERVE`; we also check at runtime, because users are not type-checked. The `*` makes
   `include_triathlon_races` keyword-only: a bare `True` in a call is unreadable."
 - **ABC** (`RaceDetector`): "Race detection is a strategy. Each detector subclasses the base
-  class and implements `detect(df) -> Series`. We have the thesis heuristic and a simple
+  class and implements `detect(activities) -> Series`. We have the thesis heuristic and a simple
   standard-distance detector."
 - One interface mechanism for the whole project: "`Step`, `ActivitySource`, `RaceModel` and
   `RaceDetector` are all ABCs. A `Protocol` would work for detectors, but one mechanism is
@@ -162,7 +162,7 @@ copies of a notebook cell."
   next race?") and `grouped_splits` ("does it work for someone it has never seen?"), the latter
   via `GroupKFold` so one athlete is never in train and test.
 - `RaceModel` (ABC) with `fit(...) -> Self`: "Formula, ridge, gradient boosting and later an
-  LSTM all look the same to the evaluation. `Self` keeps `.fit(ds).predict(ds)` typed as the
+  LSTM all look the same to the evaluation. `Self` keeps `.fit(dataset).predict(dataset)` typed as the
   concrete model."
 - `ModelFactory = Callable[[], RaceModel]`: "We pass *factories*, not models. A fresh unfitted
   model per fold, so nothing leaks between folds. A class is already a zero-argument callable,

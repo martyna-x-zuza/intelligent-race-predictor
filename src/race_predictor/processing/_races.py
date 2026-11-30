@@ -2,7 +2,8 @@
 
 The exports do not say which runs were races, so a detector decides. Detectors are
 interchangeable (Strategy pattern): each one subclasses :class:`RaceDetector` and implements
-``detect(df) -> Series[bool]``, and :class:`DetectRaces` plugs one into the cleaning pipeline.
+``detect(activities) -> Series[bool]``, and :class:`DetectRaces` plugs one into the cleaning
+pipeline.
 
 :class:`HeuristicRaceDetector` ports ``identify_races`` from the thesis notebook
 ``personalized_model.ipynb``.
@@ -24,14 +25,14 @@ class RaceDetector(ABC):
     """Decides which rows of an activity table are races."""
 
     @abstractmethod
-    def detect(self, df: pd.DataFrame) -> pd.Series:
+    def detect(self, activities: pd.DataFrame) -> pd.Series:
         """Decide which rows are races.
 
         Args:
-            df: The activity table.
+            activities: The activity table.
 
         Returns:
-            Boolean Series aligned to ``df.index``, ``True`` where the row is a race.
+            Boolean Series aligned to ``activities.index``, ``True`` where the row is a race.
         """
 
 
@@ -62,17 +63,17 @@ class StandardDistanceDetector(RaceDetector):
         """
         self._tolerance = tolerance
 
-    def detect(self, df: pd.DataFrame) -> pd.Series:
+    def detect(self, activities: pd.DataFrame) -> pd.Series:
         """Flag runs of a standard race distance.
 
         Args:
-            df: The activity table.
+            activities: The activity table.
 
         Returns:
-            Boolean Series aligned to ``df.index``.
+            Boolean Series aligned to ``activities.index``.
         """
-        return (df["type"] == ActivityType.RUN) & _is_standard_distance(
-            df["distance_m"], self._tolerance
+        return (activities["type"] == ActivityType.RUN) & _is_standard_distance(
+            activities["distance_m"], self._tolerance
         )
 
 
@@ -111,17 +112,17 @@ class HeuristicRaceDetector(RaceDetector):
         self._max_time_ratio = max_time_ratio
         self._min_score = min_score
 
-    def _rolling_speed(self, df: pd.DataFrame) -> pd.Series:
+    def _rolling_speed(self, activities: pd.DataFrame) -> pd.Series:
         """Compute each athlete's mean run speed over the trailing window.
 
         Args:
-            df: The activity table.
+            activities: The activity table.
 
         Returns:
-            Mean speed in m/s aligned to ``df.index``; ``NaN`` for non-runs.
+            Mean speed in m/s aligned to ``activities.index``; ``NaN`` for non-runs.
         """
-        out = pd.Series(np.nan, index=df.index)
-        runs = df[df["type"] == ActivityType.RUN]
+        out = pd.Series(np.nan, index=activities.index)
+        runs = activities[activities["type"] == ActivityType.RUN]
         for _, athlete_runs in runs.groupby("athlete_id"):
             athlete_runs = athlete_runs.sort_values("date")
             rolling = (
@@ -132,53 +133,54 @@ class HeuristicRaceDetector(RaceDetector):
             out.loc[athlete_runs.index] = rolling.to_numpy()
         return out
 
-    def reasons(self, df: pd.DataFrame) -> pd.DataFrame:
+    def reasons(self, activities: pd.DataFrame) -> pd.DataFrame:
         """Explain the decision for every row, for reviewing the labels.
 
         Args:
-            df: The activity table with ``hr_max``.
+            activities: The activity table with ``hr_max``.
 
         Returns:
             One column per scoring condition, plus ``score`` and the decision ``is_race``,
-            aligned to ``df.index``.
+            aligned to ``activities.index``.
         """
         after_ride = (
-            df["is_triathlon"].astype(bool)
-            if "is_triathlon" in df
-            else pd.Series(False, index=df.index)
+            activities["is_triathlon"].astype(bool)
+            if "is_triathlon" in activities
+            else pd.Series(False, index=activities.index)
         )
         out = pd.DataFrame(
             {
-                "high_hr": df["avg_hr"] > df["hr_max"] * self._hr_threshold,
-                "ultra": df["distance_m"] > _ULTRA_DISTANCE_M,
-                "speed_spike": df["avg_speed_ms"] > _SPEED_SPIKE_RATIO * self._rolling_speed(df),
+                "high_hr": activities["avg_hr"] > activities["hr_max"] * self._hr_threshold,
+                "ultra": activities["distance_m"] > _ULTRA_DISTANCE_M,
+                "speed_spike": activities["avg_speed_ms"]
+                > _SPEED_SPIKE_RATIO * self._rolling_speed(activities),
                 "after_ride": after_ride,
-                "standard_distance": _is_standard_distance(df["distance_m"]),
+                "standard_distance": _is_standard_distance(activities["distance_m"]),
             },
-            index=df.index,
+            index=activities.index,
         )
         strong = out[["high_hr", "ultra", "speed_spike"]].sum(axis=1)
         weak = out[["after_ride", "standard_distance"]].sum(axis=1)
         out["score"] = 2 * strong + weak
-        stopped_ratio = df["elapsed_s"] / df["moving_s"].replace(0, np.nan)
+        stopped_ratio = activities["elapsed_s"] / activities["moving_s"].replace(0, np.nan)
         out["is_race"] = (
-            (df["type"] == ActivityType.RUN)
-            & (df["distance_m"] >= self._min_distance_m)
+            (activities["type"] == ActivityType.RUN)
+            & (activities["distance_m"] >= self._min_distance_m)
             & (out["score"] >= self._min_score)
             & (stopped_ratio <= self._max_time_ratio)
         )
         return out
 
-    def detect(self, df: pd.DataFrame) -> pd.Series:
+    def detect(self, activities: pd.DataFrame) -> pd.Series:
         """Flag the runs that qualify as races.
 
         Args:
-            df: The activity table with ``hr_max``.
+            activities: The activity table with ``hr_max``.
 
         Returns:
-            Boolean Series aligned to ``df.index``.
+            Boolean Series aligned to ``activities.index``.
         """
-        return self.reasons(df)["is_race"]
+        return self.reasons(activities)["is_race"]
 
 
 class DetectRaces(Step):
@@ -200,13 +202,15 @@ class DetectRaces(Step):
         """
         return f"DetectRaces({type(self._detector).__name__})"
 
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+    def apply(self, activities: pd.DataFrame) -> pd.DataFrame:
         """Add the boolean ``is_race`` column.
 
         Args:
-            df: The activity table.
+            activities: The activity table.
 
         Returns:
             The table with ``is_race``; undecidable rows are not races.
         """
-        return df.assign(is_race=self._detector.detect(df).fillna(False).astype(bool))
+        return activities.assign(
+            is_race=self._detector.detect(activities).fillna(False).astype(bool)
+        )

@@ -17,8 +17,10 @@ _logger = logging.getLogger(__name__)
 
 _SOURCES: tuple[type[ActivitySource], ...] = (StravaCsvSource, GarminCsvSource)
 
-COLUMNS = ("source", *(f.name for f in fields(Activity)))
-_NUMERIC_COLUMNS = tuple(c for c in COLUMNS if c not in {"source", "athlete_id", "date", "type"})
+COLUMNS = ("source", *(field.name for field in fields(Activity)))
+_NUMERIC_COLUMNS = tuple(
+    column for column in COLUMNS if column not in {"source", "athlete_id", "date", "type"}
+)
 
 
 def detect_source(path: str | Path) -> ActivitySource:

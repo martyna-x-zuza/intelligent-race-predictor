@@ -14,15 +14,15 @@ def make_sequence_dataset(n: int = 40, seed: int = 0) -> RaceDataset:
     """Races whose pace depends on the distance (a static feature) and on a run feature."""
     rng = np.random.default_rng(seed)
     base = make_dataset(n, seed)
-    seqs = []
+    run_sequences = []
     for _ in range(n):
         seq = rng.normal(size=(int(rng.integers(3, 12)), N_FEATURES)).astype(np.float32)
         seq[0, -1] = np.nan
-        seqs.append(seq)
+        run_sequences.append(seq)
     distance_km = base.meta["race_distance_m"].to_numpy() / 1_000.0
-    pace = 300 + 3 * distance_km + 10 * np.array([seq[-1, 1] for seq in seqs])
+    pace = 300 + 3 * distance_km + 10 * np.array([seq[-1, 1] for seq in run_sequences])
     static = base.static.assign(race_distance_m=base.meta["race_distance_m"], swim_t_total=0.0)
-    return RaceDataset(seqs, static, pace, base.meta)
+    return RaceDataset(run_sequences, static, pace, base.meta)
 
 
 def test_pad_sequences_pads_at_the_end_and_keeps_the_most_recent_runs() -> None:
@@ -63,29 +63,32 @@ class TestSequenceModels:
     def test_learn_the_signal(self, model_class: type[SequenceModel]) -> None:
         train, test = make_sequence_dataset(seed=1), make_sequence_dataset(seed=2)
         model = model_class(epochs=60, patience=60).fit(train)
-        error = np.abs(model.predict(test) - test.y).mean()
-        assert error < np.abs(test.y - train.y.mean()).mean()
+        error = np.abs(model.predict(test) - test.paces_s_per_km).mean()
+        assert error < np.abs(test.paces_s_per_km - train.paces_s_per_km.mean()).mean()
 
     def test_predictions_are_one_finite_pace_per_race(
         self, model_class: type[SequenceModel]
     ) -> None:
-        ds = make_sequence_dataset()
-        pace = model_class(epochs=2).fit(ds).predict(ds.subset(np.arange(5)))
+        dataset = make_sequence_dataset()
+        pace = model_class(epochs=2).fit(dataset).predict(dataset.subset(np.arange(5)))
         assert pace.shape == (5,)
         assert np.isfinite(pace).all()
 
     def test_a_seed_makes_training_reproducible(self, model_class: type[SequenceModel]) -> None:
-        ds = make_sequence_dataset()
-        first = model_class(epochs=3, seed=7).fit(ds).predict(ds)
-        second = model_class(epochs=3, seed=7).fit(ds).predict(ds)
+        dataset = make_sequence_dataset()
+        first = model_class(epochs=3, seed=7).fit(dataset).predict(dataset)
+        second = model_class(epochs=3, seed=7).fit(dataset).predict(dataset)
         np.testing.assert_allclose(first, second, rtol=1e-4)
 
     def test_long_histories_are_cut_to_the_most_recent_runs(
         self, model_class: type[SequenceModel]
     ) -> None:
-        ds = make_sequence_dataset(n=10)
+        dataset = make_sequence_dataset(n=10)
         long = RaceDataset(
-            [np.zeros((300, N_FEATURES), dtype=np.float32)] * len(ds), ds.static, ds.y, ds.meta
+            [np.zeros((300, N_FEATURES), dtype=np.float32)] * len(dataset),
+            dataset.static,
+            dataset.paces_s_per_km,
+            dataset.meta,
         )
         assert model_class(epochs=1).fit(long).predict(long).shape == (10,)
 

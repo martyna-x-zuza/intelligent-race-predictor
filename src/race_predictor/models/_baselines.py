@@ -59,28 +59,28 @@ class RiegelBaseline(RaceModel):
         self._exponent = exponent
         self._fallback = np.nan
 
-    def fit(self, ds: RaceDataset) -> Self:
+    def fit(self, dataset: RaceDataset) -> Self:
         """Remember the mean training pace as the fallback.
 
         Args:
-            ds: Training races.
+            dataset: Training races.
 
         Returns:
             The model itself.
         """
-        self._fallback = float(ds.y.mean())
+        self._fallback = float(dataset.paces_s_per_km.mean())
         return self
 
-    def predict(self, ds: RaceDataset) -> FloatArray:
+    def predict(self, dataset: RaceDataset) -> FloatArray:
         """Project each race's reference run to the race distance.
 
         Args:
-            ds: Races to predict.
+            dataset: Races to predict.
 
         Returns:
             Predicted pace of every race in s/km; the fallback where there is no reference run.
         """
-        static = ds.static
+        static = dataset.static
         distance_m = static["race_distance_m"].to_numpy(dtype=float)
         time_s = riegel_time(
             static["riegel_ref_time_s"].to_numpy(dtype=float),
@@ -101,7 +101,7 @@ class TabularModel(RaceModel):
 
     def __init__(self) -> None:
         """Create an unfitted model."""
-        self._estimator: Any = None
+        self._estimator: Any = None  # scikit-learn estimators are not typed
         self._empty_columns = np.zeros(len(RaceDataset.tabular_columns), dtype=bool)
 
     def make_estimator(self) -> Any:
@@ -115,38 +115,38 @@ class TabularModel(RaceModel):
         """
         raise NotImplementedError
 
-    def _features(self, ds: RaceDataset) -> FloatArray:
+    def _features(self, dataset: RaceDataset) -> FloatArray:
         """Build the feature matrix, zeroing the columns that were empty in training.
 
         Args:
-            ds: Races to build features for.
+            dataset: Races to build features for.
 
         Returns:
-            Matrix of shape ``(len(ds), len(tabular_columns))``.
+            Matrix of shape ``(len(dataset), len(tabular_columns))``.
         """
-        features = ds.static[list(ds.tabular_columns)].to_numpy(dtype=float, copy=True)
+        features = dataset.static[list(dataset.tabular_columns)].to_numpy(dtype=float, copy=True)
         features[:, self._empty_columns] = 0.0
         return features
 
-    def fit(self, ds: RaceDataset) -> Self:
+    def fit(self, dataset: RaceDataset) -> Self:
         """Fit a fresh estimator on the tabular features.
 
         Args:
-            ds: Training races.
+            dataset: Training races.
 
         Returns:
             The model itself.
         """
-        raw = ds.static[list(ds.tabular_columns)].to_numpy(dtype=float)
+        raw = dataset.static[list(dataset.tabular_columns)].to_numpy(dtype=float)
         self._empty_columns = np.isnan(raw).all(axis=0)
-        self._estimator = self.make_estimator().fit(self._features(ds), ds.y)
+        self._estimator = self.make_estimator().fit(self._features(dataset), dataset.paces_s_per_km)
         return self
 
-    def predict(self, ds: RaceDataset) -> FloatArray:
+    def predict(self, dataset: RaceDataset) -> FloatArray:
         """Predict race paces with the fitted estimator.
 
         Args:
-            ds: Races to predict.
+            dataset: Races to predict.
 
         Returns:
             Predicted pace of every race, in s/km.
@@ -156,7 +156,7 @@ class TabularModel(RaceModel):
         """
         if self._estimator is None:
             raise RuntimeError(f"{self.name} must be fitted before predicting")
-        return np.asarray(self._estimator.predict(self._features(ds)), dtype=float)
+        return np.asarray(self._estimator.predict(self._features(dataset)), dtype=float)
 
 
 class RidgeBaseline(TabularModel):

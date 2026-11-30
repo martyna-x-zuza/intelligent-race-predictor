@@ -227,7 +227,8 @@ class Athlete:
             The runs only, oldest first.
         """
         return sorted(
-            (a for a in self.activities if a.type is ActivityType.RUN), key=lambda a: a.date
+            (activity for activity in self.activities if activity.type is ActivityType.RUN),
+            key=lambda activity: activity.date,
         )
 
     @property
@@ -237,5 +238,5 @@ class Athlete:
         Returns:
             Highest maximum heart rate ever recorded, in bpm, or ``None`` without readings.
         """
-        recorded = [a.max_hr for a in self.activities if a.max_hr is not None]
+        recorded = [activity.max_hr for activity in self.activities if activity.max_hr is not None]
         return max(recorded) if recorded else None

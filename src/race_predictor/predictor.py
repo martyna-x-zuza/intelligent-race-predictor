@@ -18,7 +18,7 @@ from race_predictor.domain import STANDARD_DISTANCES_M
 from race_predictor.evaluation import ModelFactory, grouped_splits, load_dataset
 from race_predictor.features import RaceDataset, build_query_dataset
 from race_predictor.models import RaceModel, RiegelBaseline
-from race_predictor.processing import cleaning_pipeline
+from race_predictor.processing import Purpose, cleaning_pipeline
 from race_predictor.sources import athletes_to_frame, load_athlete
 
 _ATHLETE_ID = "athlete"
@@ -84,11 +84,11 @@ class RacePredictor:
             interval: Lower and upper quantile of the error that bound the range.
             n_splits: Folds of the athlete-grouped cross-validation that measures the error.
         """
-        self._make = model_factory
+        self._make_model = model_factory
         self._interval = interval
         self._n_splits = n_splits
         self._model: RaceModel | None = None
-        self._ratios = (1.0, 1.0)
+        self._ratios = (1.0, 1.0)  # (low, high) factors of a prediction; set by fit()
 
     @classmethod
     def from_data_dir(cls, data_dir: Path, model_factory: ModelFactory = RiegelBaseline) -> Self:
@@ -103,25 +103,28 @@ class RacePredictor:
         """
         return cls(model_factory).fit(load_dataset(data_dir))
 
-    def fit(self, ds: RaceDataset) -> Self:
+    def fit(self, dataset: RaceDataset) -> Self:
         """Fit the model and measure its error on athletes it has not seen.
 
         Each fold's model predicts the races of athletes held out from its training. The ratio of
         the true to the predicted pace of those races gives the range.
 
         Args:
-            ds: Training races.
+            dataset: Training races.
 
         Returns:
             The predictor itself.
         """
         ratios = []
-        for train, test in grouped_splits(ds, self._n_splits):
-            held_out = ds.subset(test)
-            ratios.append(held_out.y / self._make().fit(ds.subset(train)).predict(held_out))
+        for train, test in grouped_splits(dataset, self._n_splits):
+            held_out = dataset.subset(test)
+            ratios.append(
+                held_out.paces_s_per_km
+                / self._make_model().fit(dataset.subset(train)).predict(held_out)
+            )
         low, high = np.quantile(np.concatenate(ratios), self._interval)
         self._ratios = (float(low), float(high))
-        self._model = self._make().fit(ds)
+        self._model = self._make_model().fit(dataset)
         return self
 
     def predict(
@@ -148,9 +151,9 @@ class RacePredictor:
         """
         if self._model is None:
             raise RuntimeError("the predictor must be fitted before predicting")
-        cleaned = cleaning_pipeline("predict").run(activities)
-        ds = build_query_dataset(cleaned, distances_m, race_date, elevation_gain_m)
-        times = self._model.predict(ds) * np.asarray(distances_m, dtype=float) / 1_000.0
+        cleaned = cleaning_pipeline(Purpose.PREDICT).run(activities)
+        dataset = build_query_dataset(cleaned, distances_m, race_date, elevation_gain_m)
+        times = self._model.predict(dataset) * np.asarray(distances_m, dtype=float) / 1_000.0
         low, high = self._ratios
         return [
             Prediction(distance_m, float(time), float(time * low), float(time * high))

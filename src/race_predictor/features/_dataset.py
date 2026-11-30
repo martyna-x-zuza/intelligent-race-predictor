@@ -196,11 +196,11 @@ class RaceFeatures:
         }
 
 
-AGGREGATES = tuple(f.name for f in fields(TrainingSummary))
-RIEGEL_COLUMNS = tuple(f.name for f in fields(RiegelReference))
+AGGREGATES = tuple(field.name for field in fields(TrainingSummary))
+RIEGEL_COLUMNS = tuple(field.name for field in fields(RiegelReference))
 STATIC_NUMERIC = (
     "years_of_experience",
-    *(f.name for f in fields(CrossTraining)),
+    *(field.name for field in fields(CrossTraining)),
     "race_distance_m",
     "race_elevation_gain_m",
 )
@@ -212,17 +212,17 @@ class RaceDataset:
     """Features and targets of a set of races, one entry per race.
 
     Attributes:
-        seqs: Runs before each race, each of shape ``(n_runs, len(SEQ_FEATURES))``, oldest
+        run_sequences: Runs before each race, each of shape ``(n_runs, len(SEQ_FEATURES))``, oldest
             first.
         static: Per-race tabular features (``STATIC_NUMERIC``, ``STATIC_BINARY``,
             ``AGGREGATES`` and the Riegel reference).
-        y: Race pace in seconds per km.
+        paces_s_per_km: Race pace in seconds per km.
         meta: ``athlete_id``, ``race_date`` and ``race_distance_m`` of each race.
     """
 
-    seqs: list[npt.NDArray[np.float32]]
+    run_sequences: list[npt.NDArray[np.float32]]
     static: pd.DataFrame
-    y: FloatArray
+    paces_s_per_km: FloatArray
     meta: pd.DataFrame
 
     tabular_columns = (*STATIC_NUMERIC, *STATIC_BINARY, *AGGREGATES)
@@ -233,7 +233,12 @@ class RaceDataset:
         Raises:
             DataValidationError: If the parts have different lengths.
         """
-        sizes = {len(self.seqs), len(self.static), len(self.y), len(self.meta)}
+        sizes = {
+            len(self.run_sequences),
+            len(self.static),
+            len(self.paces_s_per_km),
+            len(self.meta),
+        }
         if len(sizes) != 1:
             raise DataValidationError(f"inconsistent race counts: {sorted(sizes)}")
 
@@ -243,7 +248,7 @@ class RaceDataset:
         Returns:
             The number of races.
         """
-        return len(self.y)
+        return len(self.paces_s_per_km)
 
     def subset(self, index: Index | npt.NDArray[np.bool_]) -> Self:
         """Select some of the races.
@@ -258,9 +263,9 @@ class RaceDataset:
         positions = np.flatnonzero(array) if array.dtype == bool else array.astype(np.intp)
         return replace(
             self,
-            seqs=[self.seqs[i] for i in positions],
+            run_sequences=[self.run_sequences[position] for position in positions],
             static=self.static.iloc[positions].reset_index(drop=True),
-            y=self.y[positions],
+            paces_s_per_km=self.paces_s_per_km[positions],
             meta=self.meta.iloc[positions].reset_index(drop=True),
         )
 
@@ -272,7 +277,7 @@ class RaceDataset:
             Race time of every race, in seconds.
         """
         distance_km: FloatArray = self.meta["race_distance_m"].to_numpy(dtype=float) / 1_000.0
-        return self.y * distance_km
+        return self.paces_s_per_km * distance_km
 
 
 def _years_of_experience(runs: pd.DataFrame) -> float:
@@ -337,14 +342,16 @@ def _example(
     return features, window[list(SEQ_FEATURES)].to_numpy(dtype=np.float32)
 
 
-def build_race_dataset(df: pd.DataFrame, days_window: int = 365, min_runs: int = 3) -> RaceDataset:
+def build_race_dataset(
+    activities: pd.DataFrame, days_window: int = 365, min_runs: int = 3
+) -> RaceDataset:
     """Build one example per race.
 
     Races without a time or distance, or with fewer than ``min_runs`` runs in the preceding
     ``days_window`` days, are left out.
 
     Args:
-        df: Activity table cleaned by ``cleaning_pipeline("train")``.
+        activities: Activity table cleaned by ``cleaning_pipeline("train")``.
         days_window: Length of the window before each race, in days.
         min_runs: Fewest runs a race's window must have.
 
@@ -354,24 +361,24 @@ def build_race_dataset(df: pd.DataFrame, days_window: int = 365, min_runs: int =
     Raises:
         DataValidationError: If no race qualifies.
     """
-    df = df.sort_values(["athlete_id", "date"]).reset_index(drop=True)
-    seqs: list[npt.NDArray[np.float32]] = []
+    activities = activities.sort_values(["athlete_id", "date"]).reset_index(drop=True)
+    run_sequences: list[npt.NDArray[np.float32]] = []
     statics: list[RaceFeatures] = []
     targets: list[float] = []
     metas: list[dict[str, object]] = []
 
-    for athlete_id, activities in df.groupby("athlete_id"):
-        runs = activities[activities["type"] == ActivityType.RUN]
+    for athlete_id, athlete_activities in activities.groupby("athlete_id"):
+        runs = athlete_activities[athlete_activities["type"] == ActivityType.RUN]
         years = _years_of_experience(runs)
         for _, race in runs[runs["is_race"]].iterrows():
             time_s = race["moving_s"] if pd.notna(race["moving_s"]) else race["elapsed_s"]
             if pd.isna(time_s) or not race["distance_m"] > 0:
                 continue
-            example = _example(activities, runs, race, years, days_window, min_runs)
+            example = _example(athlete_activities, runs, race, years, days_window, min_runs)
             if example is None:
                 continue
             statics.append(example[0])
-            seqs.append(example[1])
+            run_sequences.append(example[1])
             targets.append(float(time_s) / (float(race["distance_m"]) / 1_000.0))
             metas.append(
                 {
@@ -385,11 +392,11 @@ def build_race_dataset(df: pd.DataFrame, days_window: int = 365, min_runs: int =
         raise DataValidationError(
             f"no race has {min_runs} or more earlier runs in its {days_window}-day window"
         )
-    return _assemble(seqs, statics, targets, metas)
+    return _assemble(run_sequences, statics, targets, metas)
 
 
 def build_query_dataset(
-    df: pd.DataFrame,
+    activities: pd.DataFrame,
     distances_m: Sequence[float],
     race_date: pd.Timestamp | None = None,
     elevation_gain_m: float = 0.0,
@@ -401,7 +408,7 @@ def build_query_dataset(
     Like :func:`build_race_dataset`, only activities strictly before ``race_date`` are used.
 
     Args:
-        df: Activity table of a single athlete, cleaned by ``cleaning_pipeline("predict")``.
+        activities: Activity table of a single athlete, cleaned by ``cleaning_pipeline("predict")``.
         distances_m: Distance of each hypothetical race, in metres.
         race_date: Date of the races; the day after the athlete's last activity by default.
         elevation_gain_m: Elevation gain of the races, in metres.
@@ -412,39 +419,39 @@ def build_query_dataset(
         One example per distance; the targets are unknown and set to 0.
 
     Raises:
-        DataValidationError: If ``df`` has several athletes or the window has too few runs.
+        DataValidationError: If ``activities`` has several athletes or the window has too few runs.
     """
-    athlete_ids = df["athlete_id"].unique()
+    athlete_ids = activities["athlete_id"].unique()
     if len(athlete_ids) != 1:
         raise DataValidationError(f"expected the activities of one athlete, got {len(athlete_ids)}")
     if race_date is None:
-        race_date = df["date"].max() + pd.Timedelta(days=1)
-    runs = df[df["type"] == ActivityType.RUN]
+        race_date = activities["date"].max() + pd.Timedelta(days=1)
+    runs = activities[activities["type"] == ActivityType.RUN]
     years = _years_of_experience(runs)
 
-    seqs: list[npt.NDArray[np.float32]] = []
+    run_sequences: list[npt.NDArray[np.float32]] = []
     statics: list[RaceFeatures] = []
     metas: list[dict[str, object]] = []
     for distance_m in distances_m:
         race = pd.Series(
             {"date": race_date, "distance_m": distance_m, "elevation_gain_m": elevation_gain_m}
         )
-        example = _example(df, runs, race, years, days_window, min_runs)
+        example = _example(activities, runs, race, years, days_window, min_runs)
         if example is None:
             raise DataValidationError(
                 f"need {min_runs} or more runs in the {days_window} days before "
                 f"{race_date:%Y-%m-%d}"
             )
         statics.append(example[0])
-        seqs.append(example[1])
+        run_sequences.append(example[1])
         metas.append(
             {"athlete_id": athlete_ids[0], "race_date": race_date, "race_distance_m": distance_m}
         )
-    return _assemble(seqs, statics, [0.0] * len(statics), metas)
+    return _assemble(run_sequences, statics, [0.0] * len(statics), metas)
 
 
 def _assemble(
-    seqs: list[npt.NDArray[np.float32]],
+    run_sequences: list[npt.NDArray[np.float32]],
     statics: list[RaceFeatures],
     targets: list[float],
     metas: list[dict[str, object]],
@@ -452,7 +459,7 @@ def _assemble(
     """Combine per-race parts into a dataset.
 
     Args:
-        seqs: Run sequence of each race.
+        run_sequences: Run sequence of each race.
         statics: Static features of each race.
         targets: Race pace of each race, in s/km.
         metas: ``athlete_id``, ``race_date`` and ``race_distance_m`` of each race.
@@ -461,7 +468,7 @@ def _assemble(
         The dataset.
     """
     return RaceDataset(
-        seqs,
+        run_sequences,
         pd.DataFrame([features.as_row() for features in statics]),
         np.asarray(targets, dtype=np.float64),
         pd.DataFrame(metas),

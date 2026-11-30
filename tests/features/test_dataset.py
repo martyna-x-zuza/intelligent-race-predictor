@@ -30,20 +30,20 @@ def cleaned(frame: Frame, days: Days) -> pd.DataFrame:
         {"date": days(10), "athlete_id": "b", "distance_m": 5_000.0, "is_race": True},
     ]
     return frame(rows).assign(
-        is_race=lambda df: df["is_race"].fillna(False).astype(bool), is_triathlon=0
+        is_race=lambda activities: activities["is_race"].fillna(False).astype(bool), is_triathlon=0
     )
 
 
 def test_one_example_per_race_with_enough_history(cleaned: pd.DataFrame) -> None:
-    ds = build_race_dataset(cleaned)
-    assert len(ds) == 1  # athlete b has no earlier runs
-    assert ds.meta.loc[0, "athlete_id"] == "a"
-    assert ds.y[0] == pytest.approx(270.0)  # 2700 s over 10 km
-    assert ds.race_time_s[0] == pytest.approx(2_700.0)
+    dataset = build_race_dataset(cleaned)
+    assert len(dataset) == 1  # athlete b has no earlier runs
+    assert dataset.meta.loc[0, "athlete_id"] == "a"
+    assert dataset.paces_s_per_km[0] == pytest.approx(270.0)  # 2700 s over 10 km
+    assert dataset.race_time_s[0] == pytest.approx(2_700.0)
 
 
 def test_sequence_holds_only_runs_before_the_race(cleaned: pd.DataFrame) -> None:
-    (seq,) = build_race_dataset(cleaned).seqs
+    (seq,) = build_race_dataset(cleaned).run_sequences
     assert seq.shape == (10, len(SEQ_FEATURES))
     days_to_race = seq[:, SEQ_FEATURES.index("days_to_race")]
     assert (days_to_race > 0).all()
@@ -65,8 +65,10 @@ def test_static_features(cleaned: pd.DataFrame) -> None:
 def test_riegel_reference_is_missing_without_a_long_run(frame: Frame, days: Days) -> None:
     rows = [{"date": days(i), "distance_m": 3_000.0} for i in range(5)]
     rows.append({"date": days(9), "distance_m": 5_000.0, "is_race": True})
-    df = frame(rows).assign(is_race=lambda d: d["is_race"].fillna(False).astype(bool))
-    static = build_race_dataset(df).static.iloc[0]
+    activities = frame(rows).assign(
+        is_race=lambda table: table["is_race"].fillna(False).astype(bool)
+    )
+    static = build_race_dataset(activities).static.iloc[0]
     assert math.isnan(static["riegel_ref_time_s"])
 
 
@@ -76,11 +78,11 @@ def test_no_qualifying_race_is_an_error(cleaned: pd.DataFrame) -> None:
 
 
 def test_subset_by_positions_and_mask(cleaned: pd.DataFrame) -> None:
-    ds = build_race_dataset(cleaned, min_runs=0)
-    assert len(ds) == 2
-    assert ds.subset(np.array([1])).meta["athlete_id"].tolist() == ["b"]
-    assert ds.subset(np.array([True, False])).meta["athlete_id"].tolist() == ["a"]
-    assert len(ds.subset(np.array([], dtype=np.intp))) == 0
+    dataset = build_race_dataset(cleaned, min_runs=0)
+    assert len(dataset) == 2
+    assert dataset.subset(np.array([1])).meta["athlete_id"].tolist() == ["b"]
+    assert dataset.subset(np.array([True, False])).meta["athlete_id"].tolist() == ["a"]
+    assert len(dataset.subset(np.array([], dtype=np.intp))) == 0
 
 
 def test_inconsistent_parts_are_rejected() -> None:
@@ -92,20 +94,20 @@ def test_query_dataset_describes_hypothetical_races_after_the_last_activity(
     cleaned: pd.DataFrame,
 ) -> None:
     athlete = cleaned[cleaned["athlete_id"] == "a"]
-    ds = build_query_dataset(athlete, [5_000.0, 10_000.0], elevation_gain_m=120.0)
-    assert ds.meta["race_distance_m"].tolist() == [5_000.0, 10_000.0]
-    assert ds.static["race_elevation_gain_m"].tolist() == [120.0, 120.0]
-    assert ds.meta["race_date"].nunique() == 1
-    assert ds.meta.loc[0, "race_date"] == athlete["date"].max() + pd.Timedelta(days=1)
-    assert (ds.y == 0).all()
+    dataset = build_query_dataset(athlete, [5_000.0, 10_000.0], elevation_gain_m=120.0)
+    assert dataset.meta["race_distance_m"].tolist() == [5_000.0, 10_000.0]
+    assert dataset.static["race_elevation_gain_m"].tolist() == [120.0, 120.0]
+    assert dataset.meta["race_date"].nunique() == 1
+    assert dataset.meta.loc[0, "race_date"] == athlete["date"].max() + pd.Timedelta(days=1)
+    assert (dataset.paces_s_per_km == 0).all()
 
 
 def test_query_dataset_uses_only_runs_before_the_race_date(
     cleaned: pd.DataFrame, days: Days
 ) -> None:
     athlete = cleaned[cleaned["athlete_id"] == "a"]
-    ds = build_query_dataset(athlete, [10_000.0], race_date=days(50))
-    assert ds.static.loc[0, "n_runs"] == 10
+    dataset = build_query_dataset(athlete, [10_000.0], race_date=days(50))
+    assert dataset.static.loc[0, "n_runs"] == 10
 
 
 def test_query_dataset_needs_one_athlete_with_enough_runs(cleaned: pd.DataFrame) -> None:

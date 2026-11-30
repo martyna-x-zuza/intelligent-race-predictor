@@ -99,12 +99,12 @@ def _mean_temperature(row: Row) -> float | None:
         The mean of the two temperatures in °C, the one that is present, or ``None``.
     """
     temps = [
-        t
-        for t in (
+        temperature
+        for temperature in (
             to_float(row.get("Minimalna temperatura")),
             to_float(row.get("Maksymalna temperatura")),
         )
-        if t is not None
+        if temperature is not None
     ]
     return sum(temps) / len(temps) if temps else None
 

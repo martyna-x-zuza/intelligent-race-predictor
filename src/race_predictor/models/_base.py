@@ -16,22 +16,22 @@ class RaceModel(ABC):
     name: ClassVar[str]
 
     @abstractmethod
-    def fit(self, ds: RaceDataset) -> Self:
+    def fit(self, dataset: RaceDataset) -> Self:
         """Fit the model.
 
         Args:
-            ds: Training races.
+            dataset: Training races.
 
         Returns:
             The fitted model itself, so calls can be chained.
         """
 
     @abstractmethod
-    def predict(self, ds: RaceDataset) -> FloatArray:
+    def predict(self, dataset: RaceDataset) -> FloatArray:
         """Predict race paces.
 
         Args:
-            ds: Races to predict; their targets are not used.
+            dataset: Races to predict; their targets are not used.
 
         Returns:
             Predicted pace of every race, in s/km.

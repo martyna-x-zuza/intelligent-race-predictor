@@ -3,7 +3,7 @@ import math
 import pandas as pd
 import pytest
 
-from race_predictor.processing import Pipeline, cleaning_pipeline, training_windows
+from race_predictor.processing import Pipeline, Purpose, cleaning_pipeline, training_windows
 from tests.conftest import Days, Frame
 
 NAN = math.nan
@@ -14,7 +14,10 @@ def _names(pipeline: Pipeline) -> list[str]:
 
 
 def test_train_and_predict_share_the_cleaning_steps() -> None:
-    train, predict = _names(cleaning_pipeline("train")), _names(cleaning_pipeline("predict"))
+    train, predict = (
+        _names(cleaning_pipeline(Purpose.TRAIN)),
+        _names(cleaning_pipeline(Purpose.PREDICT)),
+    )
     shared = ["RemoveAnomalies", "RemoveImplausiblyFastRuns", "ValidateMaxHeartRate"]
     assert train[:3] == predict[:3] == shared
     assert "DropAthletesWithoutHR" in train and "DropAthletesWithoutHR" not in predict
@@ -27,31 +30,31 @@ def test_triathlon_races_can_be_kept() -> None:
 
 
 def test_unknown_purpose_is_rejected() -> None:
-    with pytest.raises(ValueError, match="purpose"):
+    with pytest.raises(ValueError, match="Purpose"):
         cleaning_pipeline("serve")  # type: ignore[arg-type]
 
 
 def test_train_cleaning_adds_the_label_columns(frame: Frame, days: Days) -> None:
-    out = cleaning_pipeline("train").run(frame([{"date": days(i)} for i in range(5)]))
+    out = cleaning_pipeline(Purpose.TRAIN).run(frame([{"date": days(i)} for i in range(5)]))
     assert {"hr_max", "is_triathlon", "is_race"} <= set(out.columns)
 
 
 def test_predict_cleaning_keeps_runs_without_hr(frame: Frame, days: Days) -> None:
-    df = frame(
+    activities = frame(
         [
             *({"date": days(i), "avg_hr": NAN, "max_hr": NAN} for i in range(5)),
             {"date": days(5), "avg_speed_ms": 3.1},
             {"date": days(6), "avg_speed_ms": 6.3},  # a ride logged as a run
         ]
     )
-    out = cleaning_pipeline("predict").run(df)
+    out = cleaning_pipeline(Purpose.PREDICT).run(activities)
     assert len(out) == 6
     assert out["avg_hr"].notna().all()  # kept and imputed, not dropped
     assert 6.3 not in out["avg_speed_ms"].tolist()
 
 
 def test_runs_after_a_ride_are_history_not_races(frame: Frame, days: Days) -> None:
-    df = frame(
+    activities = frame(
         [
             *({"date": days(i), "avg_hr": 140.0} for i in range(5)),
             {"date": days(6), "type": "Ride", "distance_m": 40_000.0, "avg_speed_ms": 8.0},
@@ -59,11 +62,11 @@ def test_runs_after_a_ride_are_history_not_races(frame: Frame, days: Days) -> No
             {"date": days(8), "distance_m": 10_000.0, "avg_hr": 175.0},  # a real 10 km race
         ]
     )
-    out = cleaning_pipeline("train").run(df)
+    out = cleaning_pipeline(Purpose.TRAIN).run(activities)
     brick = out[out["is_triathlon"] == 1]
     assert len(brick) == 1 and not brick["is_race"].any()
     assert out.loc[out["distance_m"] == 10_000.0, "is_race"].all()
-    thesis = cleaning_pipeline("train", include_triathlon_races=True).run(df)
+    thesis = cleaning_pipeline(Purpose.TRAIN, include_triathlon_races=True).run(activities)
     assert thesis.loc[thesis["is_triathlon"] == 1, "is_race"].all()
 
 

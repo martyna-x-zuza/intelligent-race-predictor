@@ -7,6 +7,7 @@ import json
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 
 import numpy as np
@@ -24,7 +25,7 @@ from race_predictor.models import (
     RidgeBaseline,
     RiegelBaseline,
 )
-from race_predictor.processing import Pipeline, cleaning_pipeline
+from race_predictor.processing import Pipeline, Purpose, cleaning_pipeline
 from race_predictor.sources import athletes_to_frame, iter_athletes
 from race_predictor.utils import timer
 
@@ -64,13 +65,20 @@ class EvaluationParams:
     test_fraction: float = 0.2
 
 
+class EvaluationProtocol(StrEnum):
+    """The two ways of holding races out of training."""
+
+    CHRONOLOGICAL = "chronological"
+    GROUPED_CV = "grouped-CV"
+
+
 @dataclass(frozen=True)
 class ModelResult:
     """Evaluation of one model under one protocol: one row of the results table.
 
     Attributes:
         model: Name of the model.
-        protocol: Name of the evaluation protocol.
+        protocol: The evaluation protocol.
         mae_time_min: Mean absolute error of the race time, in minutes.
         rmse_time_min: Root mean squared error of the race time, in minutes.
         mape_pct: Mean absolute percentage error of the race time.
@@ -80,7 +88,7 @@ class ModelResult:
     """
 
     model: str
-    protocol: str
+    protocol: EvaluationProtocol
     mae_time_min: float
     rmse_time_min: float
     mape_pct: float
@@ -90,23 +98,27 @@ class ModelResult:
 
 
 def _score(
-    model: str, protocol: str, ds: RaceDataset, pace_pred: FloatArray, fit_s: float
+    model: str,
+    protocol: EvaluationProtocol,
+    dataset: RaceDataset,
+    predicted_pace: FloatArray,
+    fit_s: float,
 ) -> ModelResult:
     """Compute the time and pace metrics of predicted paces.
 
     Args:
         model: Name of the model.
-        protocol: Name of the evaluation protocol.
-        ds: The predicted races (with their true paces).
-        pace_pred: Predicted pace of every race in ``ds``, in s/km.
+        protocol: The evaluation protocol.
+        dataset: The predicted races (with their true paces).
+        predicted_pace: Predicted pace of every race in ``dataset``, in s/km.
         fit_s: Wall-clock time of fitting and predicting, in seconds.
 
     Returns:
         The metrics on the total race time and on the pace.
     """
-    distance_km = ds.meta["race_distance_m"].to_numpy(dtype=float) / 1_000.0
-    time = evaluate(ds.race_time_s, pace_pred * distance_km)
-    pace = evaluate(ds.y, pace_pred)
+    distance_km = dataset.meta["race_distance_m"].to_numpy(dtype=float) / 1_000.0
+    time = evaluate(dataset.race_time_s, predicted_pace * distance_km)
+    pace = evaluate(dataset.paces_s_per_km, predicted_pace)
     return ModelResult(
         model=model,
         protocol=protocol,
@@ -120,34 +132,38 @@ def _score(
 
 
 def protocol_predictions(
-    ds: RaceDataset, make: ModelFactory, n_splits: int = 5, test_fraction: float = 0.2
-) -> Iterator[tuple[str, FloatArray, Index]]:
+    dataset: RaceDataset, make_model: ModelFactory, n_splits: int = 5, test_fraction: float = 0.2
+) -> Iterator[tuple[EvaluationProtocol, FloatArray, Index]]:
     """Lazily evaluate one model under both protocols.
 
     A fresh model is fitted for every split. For grouped cross-validation the out-of-fold
     predictions of all folds are pooled.
 
     Args:
-        ds: All races.
-        make: Creates a fresh, unfitted model.
+        dataset: All races.
+        make_model: Creates a fresh, unfitted model.
         n_splits: Folds of the grouped cross-validation.
         test_fraction: Share of each athlete's races held out by the chronological split.
 
     Yields:
-        ``(protocol name, predicted paces, positions of the predicted races in ds)``.
+        ``(protocol, predicted paces, positions of the predicted races in dataset)``.
     """
-    train, test = chronological_split(ds, test_fraction)
-    yield "chronological", make().fit(ds.subset(train)).predict(ds.subset(test)), test
+    train, test = chronological_split(dataset, test_fraction)
+    yield (
+        EvaluationProtocol.CHRONOLOGICAL,
+        make_model().fit(dataset.subset(train)).predict(dataset.subset(test)),
+        test,
+    )
 
     predictions, positions = [], []
-    for train, test in grouped_splits(ds, n_splits):
-        predictions.append(make().fit(ds.subset(train)).predict(ds.subset(test)))
+    for train, test in grouped_splits(dataset, n_splits):
+        predictions.append(make_model().fit(dataset.subset(train)).predict(dataset.subset(test)))
         positions.append(test)
-    yield "grouped-CV", np.concatenate(predictions), np.concatenate(positions)
+    yield EvaluationProtocol.GROUPED_CV, np.concatenate(predictions), np.concatenate(positions)
 
 
 def compare_models(
-    ds: RaceDataset,
+    dataset: RaceDataset,
     factories: Mapping[str, ModelFactory] = DEFAULT_FACTORIES,
     n_splits: int = 5,
     test_fraction: float = 0.2,
@@ -155,7 +171,7 @@ def compare_models(
     """Evaluate several models under both protocols.
 
     Args:
-        ds: All races.
+        dataset: All races.
         factories: Model name to a function creating a fresh model.
         n_splits: Folds of the grouped cross-validation.
         test_fraction: Share of each athlete's races held out by the chronological split.
@@ -164,15 +180,18 @@ def compare_models(
         One row per model and protocol, with the fields of :class:`ModelResult` as columns.
     """
     results = []
-    for name, make in factories.items():
-        predictions = protocol_predictions(ds, make, n_splits, test_fraction)
+    for name, make_model in factories.items():
+        predictions = protocol_predictions(dataset, make_model, n_splits, test_fraction)
+        # Not a ``for`` loop: the timer must wrap each ``next()``, where the fitting happens.
         while True:
             with timer(name) as elapsed:  # fitting happens lazily, inside next()
                 result = next(predictions, None)
             if result is None:
                 break
             protocol, predicted, positions = result
-            results.append(_score(name, protocol, ds.subset(positions), predicted, elapsed.seconds))
+            results.append(
+                _score(name, protocol, dataset.subset(positions), predicted, elapsed.seconds)
+            )
     return pd.DataFrame([asdict(result) for result in results])
 
 
@@ -181,13 +200,13 @@ def load_dataset(data_dir: Path, pipeline: Pipeline | None = None) -> RaceDatase
 
     Args:
         data_dir: Directory with ``strava_activities/`` and ``garmin_activities/``.
-        pipeline: Cleaning pipeline; ``cleaning_pipeline("train")`` by default.
+        pipeline: Cleaning pipeline; ``cleaning_pipeline(Purpose.TRAIN)`` by default.
 
     Returns:
         One example per race.
     """
     athletes = [athlete for name in _EXPORT_DIRS for athlete in iter_athletes(data_dir / name)]
-    cleaned = (pipeline or cleaning_pipeline("train")).run(athletes_to_frame(athletes))
+    cleaned = (pipeline or cleaning_pipeline(Purpose.TRAIN)).run(athletes_to_frame(athletes))
     return build_race_dataset(cleaned)
 
 
@@ -209,11 +228,11 @@ def write_report(path: Path, generated: str) -> None:
     path.write_text(generated, encoding="utf-8")
 
 
-def _results_markdown(ds: RaceDataset, table: pd.DataFrame, params: EvaluationParams) -> str:
+def _results_markdown(dataset: RaceDataset, table: pd.DataFrame, params: EvaluationParams) -> str:
     """Render the results report.
 
     Args:
-        ds: The evaluated races.
+        dataset: The evaluated races.
         table: Output of :func:`compare_models`.
         params: Parameters of the run.
 
@@ -221,16 +240,16 @@ def _results_markdown(ds: RaceDataset, table: pd.DataFrame, params: EvaluationPa
         Markdown with the dataset size, the protocols, the metrics table and a placeholder for
         the conclusions.
     """
-    athletes = ds.meta["athlete_id"].nunique()
+    athletes = dataset.meta["athlete_id"].nunique()
     held_out = round(100 * params.test_fraction)
     return (
         "# Model comparison\n\n"
-        f"{len(ds)} races from {athletes} athletes (Strava and Garmin exports). Metrics are on "
-        "total race time (predicted pace x distance), except `mae_pace_s_km`.\n\n"
-        f"- `chronological`: thesis protocol, the latest {held_out} % of each athlete's races "
-        "are held out.\n"
-        f"- `grouped-CV`: {params.n_splits}-fold cross-validation holding out whole "
-        "athletes.\n\n"
+        f"{len(dataset)} races from {athletes} athletes (Strava and Garmin exports). "
+        "Metrics are on total race time (predicted pace x distance), except `mae_pace_s_km`.\n\n"
+        f"- `{EvaluationProtocol.CHRONOLOGICAL}`: thesis protocol, the latest {held_out} % of "
+        "each athlete's races are held out.\n"
+        f"- `{EvaluationProtocol.GROUPED_CV}`: {params.n_splits}-fold cross-validation "
+        "holding out whole athletes.\n\n"
         f"{table.to_markdown(index=False, floatfmt='.2f')}\n\n"
         "Generated by `race-predictor baselines`; the run's parameters (`params.json`) and raw "
         "results (`results.csv`) are saved to its artifacts directory.\n"
@@ -239,14 +258,18 @@ def _results_markdown(ds: RaceDataset, table: pd.DataFrame, params: EvaluationPa
 
 
 def _write_artifacts(
-    directory: Path, params: EvaluationParams, ds: RaceDataset, table: pd.DataFrame, seconds: float
+    directory: Path,
+    params: EvaluationParams,
+    dataset: RaceDataset,
+    table: pd.DataFrame,
+    seconds: float,
 ) -> None:
     """Save the parameters and raw results of a run.
 
     Args:
         directory: Artifact directory of the run; created if missing.
         params: Parameters of the run.
-        ds: The evaluated races.
+        dataset: The evaluated races.
         table: Output of :func:`compare_models`.
         seconds: Wall-clock duration of the run.
     """
@@ -254,8 +277,8 @@ def _write_artifacts(
     record = {
         **asdict(params),
         "data_dir": str(params.data_dir),
-        "n_races": len(ds),
-        "n_athletes": int(ds.meta["athlete_id"].nunique()),
+        "n_races": len(dataset),
+        "n_athletes": int(dataset.meta["athlete_id"].nunique()),
         "duration_s": round(seconds, 2),
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "package_version": __version__,
@@ -292,8 +315,8 @@ def run_baselines(
         raise ValueError(f"unknown models {sorted(unknown)}; available: {sorted(factories)}")
     chosen = {name: factories[name] for name in params.models}
     with timer("baselines") as elapsed:
-        ds = load_dataset(params.data_dir)
-        table = compare_models(ds, chosen, params.n_splits, params.test_fraction)
-    write_report(report_path, _results_markdown(ds, table, params))
-    _write_artifacts(artifacts_dir, params, ds, table, elapsed.seconds)
+        dataset = load_dataset(params.data_dir)
+        table = compare_models(dataset, chosen, params.n_splits, params.test_fraction)
+    write_report(report_path, _results_markdown(dataset, table, params))
+    _write_artifacts(artifacts_dir, params, dataset, table, elapsed.seconds)
     return table

@@ -23,6 +23,9 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
+`uv.lock` pins the exact versions that were tested; with [uv](https://docs.astral.sh/uv/) run
+`uv sync --all-extras` instead of the `pip` commands.
+
 Optional extras: `deep` (TensorFlow, for the GRU and LSTM models; needs Python 3.11 to 3.13, as
 TensorFlow has no stable release for newer versions) and `app` (Streamlit). Without
 them everything else works and the tests that need them are skipped.
@@ -106,7 +109,7 @@ src/race_predictor/
 ├── processing/
 │   ├── _pipeline.py     # Step, Pipeline and the cleaning steps
 │   ├── _races.py        # race detection strategies
-│   ├── _cleaning.py     # cleaning_pipeline("train" | "predict")
+│   ├── _cleaning.py     # cleaning_pipeline(Purpose.TRAIN | Purpose.PREDICT)
 │   └── _windows.py      # leak-free training windows (generator)
 ├── features/
 │   └── _dataset.py      # RaceDataset: one example per race
@@ -167,21 +170,21 @@ new one, so steps can be tested alone, reordered or switched off.
 
 ```python
 from race_predictor.features import build_race_dataset
-from race_predictor.processing import cleaning_pipeline
+from race_predictor.processing import Purpose, cleaning_pipeline
 
-cleaned = cleaning_pipeline("train").run(frame)
+cleaned = cleaning_pipeline(Purpose.TRAIN).run(frame)
 dataset = build_race_dataset(cleaned)  # one example per race
 ```
 
-- **One definition for training and prediction.** `cleaning_pipeline("train")` and
-  `cleaning_pipeline("predict")` share the same first steps, so a data fix cannot reach only
+- **One definition for training and prediction.** `cleaning_pipeline(Purpose.TRAIN)` and
+  `cleaning_pipeline(Purpose.PREDICT)` share the same first steps, so a data fix cannot reach only
   one of them. They differ only where they must: prediction keeps runs without heart rate
   and imputes gaps after race detection, so imputed values never make a run look like a race.
 - **Steps:** remove implausible runs (thesis thresholds), rides logged as runs (more than
   1.7x the athlete's median speed), heart-rate sensor spikes and athletes without heart rate.
   Then estimate HRmax, mark runs right after a ride, and detect races.
 - **Race detection is a strategy.** Detectors subclass the `RaceDetector` base class and
-  implement `detect(df) -> Series[bool]`. `HeuristicRaceDetector` ports the thesis heuristic (high heart rate,
+  implement `detect(activities) -> Series[bool]`. `HeuristicRaceDetector` ports the thesis heuristic (high heart rate,
   speed spike, standard distance, ...) and `reasons()` shows why a run was flagged.
   `StandardDistanceDetector` is a simple alternative.
 - **No leakage.** A race's features use only activities strictly before the race date:

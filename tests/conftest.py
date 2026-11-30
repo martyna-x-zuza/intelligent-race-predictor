@@ -52,7 +52,7 @@ _DEFAULTS: dict[str, Any] = {
 @pytest.fixture
 def days() -> Days:
     """``days(n)``: midnight ``n`` days after 2024-01-01."""
-    return lambda n: pd.Timestamp("2024-01-01") + pd.Timedelta(days=n)
+    return lambda offset: pd.Timestamp("2024-01-01") + pd.Timedelta(days=offset)
 
 
 @pytest.fixture

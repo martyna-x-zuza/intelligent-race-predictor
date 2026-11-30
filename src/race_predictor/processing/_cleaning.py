@@ -12,7 +12,7 @@ does.
   look like a race.
 """
 
-from typing import Literal
+from enum import StrEnum
 
 from race_predictor.processing._pipeline import (
     DropAthletesWithoutHR,
@@ -29,7 +29,12 @@ from race_predictor.processing._pipeline import (
 )
 from race_predictor.processing._races import DetectRaces, RaceDetector
 
-Purpose = Literal["train", "predict"]
+
+class Purpose(StrEnum):
+    """What the cleaned data is for."""
+
+    TRAIN = "train"
+    PREDICT = "predict"
 
 
 def _shared_steps() -> list[Step]:
@@ -42,7 +47,7 @@ def _shared_steps() -> list[Step]:
 
 
 def cleaning_pipeline(
-    purpose: Purpose = "train",
+    purpose: Purpose = Purpose.TRAIN,
     detector: RaceDetector | None = None,
     *,
     include_triathlon_races: bool = False,
@@ -50,7 +55,7 @@ def cleaning_pipeline(
     """Build the cleaning chain for training or for prediction.
 
     Args:
-        purpose: ``"train"`` or ``"predict"`` (see the module docstring).
+        purpose: Training or prediction (see the module docstring).
         detector: Race detection strategy; :class:`HeuristicRaceDetector` by default.
         include_triathlon_races: Keep runs after a ride as races (thesis behaviour).
 
@@ -58,14 +63,13 @@ def cleaning_pipeline(
         The pipeline, ready to :meth:`~Pipeline.run`.
 
     Raises:
-        ValueError: If ``purpose`` is not ``"train"`` or ``"predict"``.
+        ValueError: If ``purpose`` is not a :class:`Purpose`.
     """
-    if purpose not in ("train", "predict"):
-        raise ValueError(f"purpose must be 'train' or 'predict', got {purpose!r}")
+    purpose = Purpose(purpose)  # also rejects an invalid value passed by an untyped caller
     labelling: list[Step] = [EstimateHRMax(), MarkTriathlonRuns(), DetectRaces(detector)]
     if not include_triathlon_races:
         labelling.append(DropTriathlonRaces())
-    if purpose == "predict":
+    if purpose is Purpose.PREDICT:
         return Pipeline(
             [*_shared_steps(), ValidateHeartRate(keep_missing=True), *labelling, ImputeMissing()]
         )

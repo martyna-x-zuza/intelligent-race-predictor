@@ -28,7 +28,7 @@ def test_load_athlete_detects_the_format(strava_file: Path) -> None:
 def test_load_athlete_with_explicit_id_and_source(garmin_file: Path) -> None:
     athlete = load_athlete(garmin_file, "me", GarminCsvSource())
     assert athlete.id == "me"
-    assert {a.athlete_id for a in athlete.activities} == {"me"}
+    assert {activity.athlete_id for activity in athlete.activities} == {"me"}
 
 
 def test_load_athlete_rejects_unknown_formats(write_csv: WriteCsv) -> None:
@@ -45,7 +45,7 @@ def test_iter_athletes_numbers_files_and_skips_unknown_ones(
     write_csv("d.csv", STRAVA_HEADER, [STRAVA_RUN])
     with caplog.at_level(logging.WARNING):
         athletes = list(iter_athletes(tmp_path))
-    assert [a.id for a in athletes] == ["garmin_1", "strava_2", "strava_3"]
+    assert [activity.id for activity in athletes] == ["garmin_1", "strava_2", "strava_3"]
     assert "skipping c.csv" in caplog.text
 
 

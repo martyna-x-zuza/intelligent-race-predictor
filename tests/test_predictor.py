@@ -22,9 +22,9 @@ def test_predict_gives_one_prediction_per_distance_with_a_range(frame: Frame, da
 
     predictions = predictor.predict(activities, [5_000.0, 10_000.0, 21_097.5])
 
-    assert [p.distance_m for p in predictions] == [5_000.0, 10_000.0, 21_097.5]
+    assert [prediction.distance_m for prediction in predictions] == [5_000.0, 10_000.0, 21_097.5]
     assert predictions[0].time_s < predictions[1].time_s < predictions[2].time_s
-    assert all(p.low_s < p.high_s for p in predictions)
+    assert all(prediction.low_s < prediction.high_s for prediction in predictions)
 
 
 def test_predict_needs_a_fitted_predictor(frame: Frame, days: Days) -> None:

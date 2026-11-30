@@ -19,13 +19,15 @@ from race_predictor.predictor import RacePredictor, format_time, load_activities
 
 DATA_DIR = Path(os.environ.get("RACE_PREDICTOR_DATA", "data"))
 
+# Offer the recurrent models only when Keras is installed.
 MODELS: dict[str, ModelFactory] = {
-    name: make
-    for name, make in AVAILABLE_FACTORIES.items()
+    name: make_model
+    for name, make_model in AVAILABLE_FACTORIES.items()
     if name in DEFAULT_FACTORIES or find_spec("keras")
 }
 
 
+# Streamlit re-runs the whole script on every interaction: cache the trained model across runs.
 @st.cache_resource(show_spinner="Training the model on the bundled races...")
 def get_predictor(model: str) -> RacePredictor:
     """Train a predictor once per server process and model.
@@ -75,6 +77,7 @@ def main() -> None:
         return
     try:
         activities = read_upload(upload) if upload else load_activities(samples[str(sample)])
+        # ``str()``: Streamlit widgets are typed as returning ``Any | None``.
         predictions = get_predictor(str(model)).predict(
             activities, elevation_gain_m=float(elevation_m)
         )
@@ -92,5 +95,6 @@ def main() -> None:
     )
 
 
+# ``streamlit run`` executes this file as ``__main__``; importing it (tests, tools) stays silent.
 if __name__ == "__main__":
     main()

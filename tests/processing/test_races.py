@@ -17,14 +17,14 @@ def test_is_standard_distance() -> None:
 
 
 def test_standard_distance_detector(frame: Frame, days: Days) -> None:
-    df = frame(
+    activities = frame(
         [
             {"date": days(0), "distance_m": 10_100.0},
             {"date": days(1), "distance_m": 7_000.0},
             {"date": days(2), "distance_m": 10_000.0, "type": "Ride"},
         ]
     )
-    assert StandardDistanceDetector().detect(df).tolist() == [True, False, False]
+    assert StandardDistanceDetector().detect(activities).tolist() == [True, False, False]
 
 
 def test_heuristic_detector_flags_a_hard_standard_distance_run(frame: Frame, days: Days) -> None:
@@ -33,14 +33,14 @@ def test_heuristic_detector_flags_a_hard_standard_distance_run(frame: Frame, day
         for i in range(0, 60, 3)
     ]
     race = {"date": days(61), "distance_m": 10_000.0, "avg_hr": 175.0, "avg_speed_ms": 3.6}
-    df = EstimateHRMax().apply(frame([*easy, race]).assign(max_hr=190.0))
-    flags = HeuristicRaceDetector().detect(df)
+    activities = EstimateHRMax().apply(frame([*easy, race]).assign(max_hr=190.0))
+    flags = HeuristicRaceDetector().detect(activities)
     assert flags.iloc[-1]
     assert not flags.iloc[:-1].any()
 
 
 def test_heuristic_reasons_explain_the_decision(frame: Frame, days: Days) -> None:
-    df = frame(
+    activities = frame(
         [
             *({"date": days(i)} for i in range(5)),
             {"date": days(6), "distance_m": 10_000.0, "avg_hr": 175.0},  # high HR + 10 km
@@ -48,8 +48,8 @@ def test_heuristic_reasons_explain_the_decision(frame: Frame, days: Days) -> Non
         ]
     ).assign(hr_max=190.0, is_triathlon=0)
     detector = HeuristicRaceDetector()
-    reasons = detector.reasons(df)
-    assert reasons["is_race"].equals(detector.detect(df))
+    reasons = detector.reasons(activities)
+    assert reasons["is_race"].equals(detector.detect(activities))
     race, ordinary = reasons.iloc[5], reasons.iloc[6]
     assert race["high_hr"] and race["standard_distance"] and race["score"] == 3
     assert race["is_race"]
@@ -57,14 +57,16 @@ def test_heuristic_reasons_explain_the_decision(frame: Frame, days: Days) -> Non
 
 
 def test_long_stops_disqualify_a_race(frame: Frame, days: Days) -> None:
-    df = frame([{"date": days(0), "distance_m": 10_000.0, "avg_hr": 175.0, "elapsed_s": 4_000.0}])
-    assert not HeuristicRaceDetector().detect(df.assign(hr_max=190.0)).iloc[0]
+    activities = frame(
+        [{"date": days(0), "distance_m": 10_000.0, "avg_hr": 175.0, "elapsed_s": 4_000.0}]
+    )
+    assert not HeuristicRaceDetector().detect(activities.assign(hr_max=190.0)).iloc[0]
 
 
 def test_detect_races_accepts_any_strategy(frame: Frame, days: Days) -> None:
     class EveryRun(RaceDetector):
-        def detect(self, df: pd.DataFrame) -> pd.Series:
-            return df["type"] == "Run"
+        def detect(self, activities: pd.DataFrame) -> pd.Series:
+            return activities["type"] == "Run"
 
     step = DetectRaces(EveryRun())
     out = step.apply(frame([{"date": days(0)}, {"date": days(1), "type": "Swim"}]))

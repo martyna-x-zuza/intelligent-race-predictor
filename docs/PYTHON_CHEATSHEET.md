@@ -88,8 +88,8 @@ class RiegelBaseline(RaceModel):
 
 ### `Self` (`from typing import ClassVar, Self`)
 *"The same type as the object this method was called on."*
-- `RaceModel.fit(self, ds) -> Self`: `RidgeBaseline().fit(ds)` is typed as `RidgeBaseline`, not
-  just `RaceModel`, so `.fit(ds).predict(ds)` chains type-correctly.
+- `RaceModel.fit(self, dataset) -> Self`: `RidgeBaseline().fit(dataset)` is typed as `RidgeBaseline`, not
+  just `RaceModel`, so `.fit(dataset).predict(dataset)` chains type-correctly.
 - It also avoids writing `-> "RaceModel"` inside `RaceModel` itself.
 - The alternative constructors (`from_window`, `from_distance`, `from_activity`, ...) return
   `Self` too: they end in `cls(...)`, so the result is an instance of the class they were
@@ -155,11 +155,14 @@ DEFAULT_FACTORIES = {
   means "variable length".
 - Why a tuple, not a list: the dataclass is `frozen`, so its content should be immutable too.
 
-### `Purpose = Literal["train", "predict"]`
-- `Literal` restricts a value to exact constants. mypy rejects `cleaning_pipeline("serve")`.
-- The function also checks at runtime (`raise ValueError`), because at runtime Python ignores
-  hints (a CLI user could pass anything). The test calls it with `# type: ignore[arg-type]` to
-  prove this.
+### `class Purpose(StrEnum)`
+- A `StrEnum` gives the two allowed values names (`Purpose.TRAIN`, `Purpose.PREDICT`), so a typo
+  is an `AttributeError` or a mypy error, and editors can autocomplete. Members are also
+  strings: `Purpose.TRAIN == "train"`.
+- `Purpose(purpose)` in the function validates at runtime (Python ignores hints, so a caller
+  could pass anything): it raises `ValueError` for an unknown value. The test calls it with
+  `# type: ignore[arg-type]` to prove this.
+- `EvaluationProtocol` (`CHRONOLOGICAL`, `GROUPED_CV`) does the same for the protocol names.
 
 ### `_Number = TypeVar("_Number", float, npt.NDArray[np.float64], "pd.Series[float]")`
 *A placeholder type: "whatever kind goes in is the kind that comes out".*
@@ -222,13 +225,13 @@ indexing", taking `Iterable` means "I only loop".
 *An immutable set.*
 - `required_columns = frozenset({...})`, `_REQUIRED_COLUMNS`, `_MISSING`.
 - Sets give fast membership (`x in s`) and set maths: `required_columns.issubset(header)`
-  ("all required columns are present"), `_REQUIRED_COLUMNS - set(df.columns)` ("which are
+  ("all required columns are present"), `_REQUIRED_COLUMNS - set(activities.columns)` ("which are
   missing").
 - Frozen so a constant cannot be modified by accident.
 
 ### `yield` (generators)
 ```python
-def training_windows(df, ...) -> Iterator[tuple[pd.Series, pd.DataFrame]]:
+def training_windows(activities, ...) -> Iterator[tuple[pd.Series, pd.DataFrame]]:
     ...
     yield race, window
 ```
@@ -314,18 +317,18 @@ HistGradientBoostingRegressor(random_state=0, **self._params)
 ### The bare `*` in a signature
 ```python
 def cleaning_pipeline(
-    purpose: Purpose = "train",
+    purpose: Purpose = Purpose.TRAIN,
     detector: RaceDetector | None = None,
     *,
     include_triathlon_races: bool = False,
 )
 ```
-- Everything after `*` is **keyword-only**: `cleaning_pipeline("train", None, include_triathlon_races=True)`.
+- Everything after `*` is **keyword-only**: `cleaning_pipeline(Purpose.TRAIN, None, include_triathlon_races=True)`.
 - Why: a bare `True` as a third argument would be unreadable, and keywords make call sites
   self-explanatory.
 
 ### Default arguments
-- `purpose: Purpose = "train"`. Defaults must be immutable; mutable ones (lists) are shared
+- `purpose: Purpose = Purpose.TRAIN`. Defaults must be immutable; mutable ones (lists) are shared
   between calls. The code uses `None` and builds the object inside (`detector or
   HeuristicRaceDetector()`).
 
@@ -350,7 +353,7 @@ def cleaning_pipeline(
 
 ### `ABC` + `@abstractmethod` (`RaceDetector`)
 - Same mechanism as `RaceModel` and `ActivitySource`: the base class declares
-  `detect(df) -> Series`, and `HeuristicRaceDetector` and `StandardDistanceDetector` subclass
+  `detect(activities) -> Series`, and `HeuristicRaceDetector` and `StandardDistanceDetector` subclass
   it. A subclass that forgets `detect` cannot be instantiated.
 - `DetectRaces(detector: RaceDetector)` accepts any subclass (Strategy pattern).
 - A `Protocol` would also work (no inheritance needed, static duck typing); an ABC was chosen so
@@ -449,9 +452,8 @@ If a teacher asks "is this needed?", these are the ones I would be ready to defe
 2. **`_Number = TypeVar(...)`.** It exists so `riegel_time` accepts floats, arrays and Series.
    In the program only arrays are used. The tests use floats too. If you simplify, the
    function could take arrays only, and the TypeVar would go away.
-3. **`Purpose = Literal[...]` plus the runtime check.** The check is the one that protects
-   users. The `Literal` additionally helps mypy and editors. Keeping both is slightly
-   redundant but cheap.
+3. **`Purpose(purpose)` at runtime.** The enum already helps mypy and editors; the call also
+   protects untyped callers. It is one line and replaces a hand-written check.
 4. **ABC for detectors.** The base class has no shared code, only the contract, so a
    `Protocol` would also do. An ABC keeps one interface mechanism across the project.
 5. **`@dataclass(frozen=True)` on `RaceDataset`.** It protects the attributes but not the

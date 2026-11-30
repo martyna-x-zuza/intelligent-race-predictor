@@ -23,11 +23,11 @@ class Step(ABC):
     """One transformation of the activity table."""
 
     @abstractmethod
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+    def apply(self, activities: pd.DataFrame) -> pd.DataFrame:
         """Transform the activity table.
 
         Args:
-            df: The activity table; it must not be modified.
+            activities: The activity table; it must not be modified.
 
         Returns:
             The transformed table.
@@ -77,11 +77,11 @@ class Pipeline:
         """
         return f"Pipeline({list(self._steps)!r})"
 
-    def run(self, df: pd.DataFrame) -> pd.DataFrame:
+    def run(self, activities: pd.DataFrame) -> pd.DataFrame:
         """Check the required columns, then pass the table through every step.
 
         Args:
-            df: The activity table, as built by ``athletes_to_frame``.
+            activities: The activity table, as built by ``athletes_to_frame``.
 
         Returns:
             The table after the last step.
@@ -89,24 +89,24 @@ class Pipeline:
         Raises:
             DataValidationError: If a required column is missing.
         """
-        missing = _REQUIRED_COLUMNS - set(df.columns)
+        missing = _REQUIRED_COLUMNS - set(activities.columns)
         if missing:
             raise DataValidationError(f"missing columns: {sorted(missing)}")
         for step in self._steps:
-            df = step.apply(df)
-        return df
+            activities = step.apply(activities)
+        return activities
 
 
-def _is_run(df: pd.DataFrame) -> pd.Series:
+def _is_run(activities: pd.DataFrame) -> pd.Series:
     """Flag the runs of an activity table.
 
     Args:
-        df: The activity table.
+        activities: The activity table.
 
     Returns:
-        Boolean Series aligned to ``df.index``, ``True`` for runs.
+        Boolean Series aligned to ``activities.index``, ``True`` for runs.
     """
-    return df["type"] == ActivityType.RUN
+    return activities["type"] == ActivityType.RUN
 
 
 class RemoveAnomalies(Step):
@@ -132,21 +132,21 @@ class RemoveAnomalies(Step):
         self._max_peak_speed_ms = max_peak_speed_ms
         self._min_distance_m = min_distance_m
 
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+    def apply(self, activities: pd.DataFrame) -> pd.DataFrame:
         """Drop implausible runs; other activities are kept.
 
         Args:
-            df: The activity table.
+            activities: The activity table.
 
         Returns:
             The table without implausible runs.
         """
-        bad = _is_run(df) & (
-            (df["avg_speed_ms"] > self._max_avg_speed_ms)
-            | (df["max_speed_ms"] > self._max_peak_speed_ms)
-            | (df["distance_m"] < self._min_distance_m)
+        bad = _is_run(activities) & (
+            (activities["avg_speed_ms"] > self._max_avg_speed_ms)
+            | (activities["max_speed_ms"] > self._max_peak_speed_ms)
+            | (activities["distance_m"] < self._min_distance_m)
         )
-        return df[~bad].reset_index(drop=True)
+        return activities[~bad].reset_index(drop=True)
 
 
 class RemoveImplausiblyFastRuns(Step):
@@ -165,19 +165,24 @@ class RemoveImplausiblyFastRuns(Step):
         """
         self._max_rel_speed = max_rel_speed
 
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+    def apply(self, activities: pd.DataFrame) -> pd.DataFrame:
         """Drop runs above ``max_rel_speed`` times the athlete's median.
 
         Args:
-            df: The activity table.
+            activities: The activity table.
 
         Returns:
             The table without implausibly fast runs.
         """
-        runs = _is_run(df)
-        median = df["avg_speed_ms"].where(runs).groupby(df["athlete_id"]).transform("median")
-        bad = runs & (df["avg_speed_ms"] > self._max_rel_speed * median)
-        return df[~bad].reset_index(drop=True)
+        runs = _is_run(activities)
+        median = (
+            activities["avg_speed_ms"]
+            .where(runs)
+            .groupby(activities["athlete_id"])
+            .transform("median")
+        )
+        bad = runs & (activities["avg_speed_ms"] > self._max_rel_speed * median)
+        return activities[~bad].reset_index(drop=True)
 
 
 class ValidateMaxHeartRate(Step):
@@ -195,16 +200,18 @@ class ValidateMaxHeartRate(Step):
         """
         self._high = high
 
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+    def apply(self, activities: pd.DataFrame) -> pd.DataFrame:
         """Replace maximum heart rates above ``high`` with ``NaN``.
 
         Args:
-            df: The activity table.
+            activities: The activity table.
 
         Returns:
             The table with spikes removed from ``max_hr``.
         """
-        return df.assign(max_hr=df["max_hr"].mask(df["max_hr"] > self._high))
+        return activities.assign(
+            max_hr=activities["max_hr"].mask(activities["max_hr"] > self._high)
+        )
 
 
 class ValidateHeartRate(Step):
@@ -228,51 +235,57 @@ class ValidateHeartRate(Step):
         self._high = high
         self._keep_missing = keep_missing
 
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+    def apply(self, activities: pd.DataFrame) -> pd.DataFrame:
         """Drop rows with an implausible (or, by default, missing) average heart rate.
 
         Args:
-            df: The activity table.
+            activities: The activity table.
 
         Returns:
             The table with only plausible heart rates.
         """
-        ok = df["avg_hr"].between(self._low, self._high)
+        ok = activities["avg_hr"].between(self._low, self._high)
         if self._keep_missing:
-            ok |= df["avg_hr"].isna()
-        return df[ok].reset_index(drop=True)
+            ok |= activities["avg_hr"].isna()
+        return activities[ok].reset_index(drop=True)
 
 
 class DropAthletesWithoutHR(Step):
     """Drop every athlete who has no heart-rate reading at all."""
 
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+    def apply(self, activities: pd.DataFrame) -> pd.DataFrame:
         """Keep only athletes with at least one heart-rate reading.
 
         Args:
-            df: The activity table.
+            activities: The activity table.
 
         Returns:
             The table without athletes who never recorded heart rate.
         """
-        has_hr = df[["avg_hr", "max_hr"]].notna().any(axis=1).groupby(df["athlete_id"]).any()
+        has_hr = (
+            activities[["avg_hr", "max_hr"]]
+            .notna()
+            .any(axis=1)
+            .groupby(activities["athlete_id"])
+            .any()
+        )
         keep = has_hr[has_hr].index
-        return df[df["athlete_id"].isin(keep)].reset_index(drop=True)
+        return activities[activities["athlete_id"].isin(keep)].reset_index(drop=True)
 
 
 class EstimateHRMax(Step):
     """Estimate each athlete's maximum heart rate."""
 
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+    def apply(self, activities: pd.DataFrame) -> pd.DataFrame:
         """Add ``hr_max``: the athlete's highest observed maximum heart rate.
 
         Args:
-            df: The activity table.
+            activities: The activity table.
 
         Returns:
             The table with the ``hr_max`` column.
         """
-        return df.assign(hr_max=df.groupby("athlete_id")["max_hr"].transform("max"))
+        return activities.assign(hr_max=activities.groupby("athlete_id")["max_hr"].transform("max"))
 
 
 class MarkTriathlonRuns(Step):
@@ -287,26 +300,28 @@ class MarkTriathlonRuns(Step):
         """
         self._max_gap_hours = max_gap_hours
 
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+    def apply(self, activities: pd.DataFrame) -> pd.DataFrame:
         """Add the ``is_triathlon`` flag.
 
         A run gets 1 if the athlete's previous activity is a ride that started at most
         ``max_gap_hours`` earlier, otherwise 0.
 
         Args:
-            df: The activity table.
+            activities: The activity table.
 
         Returns:
             The table sorted by athlete and date, with the ``is_triathlon`` column.
         """
-        df = df.sort_values(["athlete_id", "date"]).reset_index(drop=True)
-        by_athlete = df.groupby("athlete_id")
+        activities = activities.sort_values(["athlete_id", "date"]).reset_index(drop=True)
+        by_athlete = activities.groupby("athlete_id")
         previous_type = by_athlete["type"].shift()
-        gap_hours = (df["date"] - by_athlete["date"].shift()).dt.total_seconds() / 3_600.0
+        gap_hours = (activities["date"] - by_athlete["date"].shift()).dt.total_seconds() / 3_600.0
         after_ride = (
-            _is_run(df) & (previous_type == ActivityType.RIDE) & (gap_hours <= self._max_gap_hours)
+            _is_run(activities)
+            & (previous_type == ActivityType.RIDE)
+            & (gap_hours <= self._max_gap_hours)
         )
-        return df.assign(is_triathlon=after_ride.astype(int))
+        return activities.assign(is_triathlon=after_ride.astype(int))
 
 
 class DropTriathlonRaces(Step):
@@ -317,16 +332,16 @@ class DropTriathlonRaces(Step):
     model learns from. Must run after :class:`~race_predictor.processing.DetectRaces`.
     """
 
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+    def apply(self, activities: pd.DataFrame) -> pd.DataFrame:
         """Set ``is_race`` to ``False`` for runs after a ride.
 
         Args:
-            df: The activity table with ``is_race`` and ``is_triathlon``.
+            activities: The activity table with ``is_race`` and ``is_triathlon``.
 
         Returns:
             The table with updated ``is_race``; no rows are removed.
         """
-        return df.assign(is_race=df["is_race"] & (df["is_triathlon"] != 1))
+        return activities.assign(is_race=activities["is_race"] & (activities["is_triathlon"] != 1))
 
 
 class ImputeMissing(Step):
@@ -344,19 +359,23 @@ class ImputeMissing(Step):
         """
         self._columns = None if columns is None else list(columns)
 
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+    def apply(self, activities: pd.DataFrame) -> pd.DataFrame:
         """Impute the missing values.
 
         Args:
-            df: The activity table.
+            activities: The activity table.
 
         Returns:
             A copy of the table with the gaps filled where a median exists.
         """
-        df = df.copy()
-        numeric = [str(c) for c in df.select_dtypes("number").columns if c != "hr_max"]
+        activities = activities.copy()
+        numeric = [
+            str(column)
+            for column in activities.select_dtypes("number").columns
+            if column != "hr_max"
+        ]
         for column in self._columns or numeric:
-            by_athlete = df.groupby(["athlete_id", "type"])[column].transform("median")
-            by_type = df.groupby("type")[column].transform("median")
-            df[column] = df[column].fillna(by_athlete).fillna(by_type)
-        return df
+            by_athlete = activities.groupby(["athlete_id", "type"])[column].transform("median")
+            by_type = activities.groupby("type")[column].transform("median")
+            activities[column] = activities[column].fillna(by_athlete).fillna(by_type)
+        return activities

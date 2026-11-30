@@ -36,8 +36,8 @@ def make_dataset(n: int = 40, seed: int = 0) -> RaceDataset:
             "race_distance_m": distance_m,
         }
     )
-    seqs = [np.zeros((3, 11), dtype=np.float32) for _ in range(n)]
-    return RaceDataset(seqs, static, pace, meta)
+    run_sequences = [np.zeros((3, 11), dtype=np.float32) for _ in range(n)]
+    return RaceDataset(run_sequences, static, pace, meta)
 
 
 def test_riegel_time_of_the_same_distance_is_unchanged() -> None:
@@ -56,29 +56,31 @@ def test_riegel_time_works_on_arrays() -> None:
 
 
 def test_riegel_baseline_projects_the_reference_run() -> None:
-    ds = make_dataset()
-    pace = RiegelBaseline().fit(ds).predict(ds)
+    dataset = make_dataset()
+    pace = RiegelBaseline().fit(dataset).predict(dataset)
     expected = riegel_time(
-        ds.static["riegel_ref_time_s"].to_numpy(dtype=float),
-        np.full(len(ds), 5_000.0),
-        ds.static["race_distance_m"].to_numpy(dtype=float),
-    ) / (ds.static["race_distance_m"].to_numpy(dtype=float) / 1_000)
+        dataset.static["riegel_ref_time_s"].to_numpy(dtype=float),
+        np.full(len(dataset), 5_000.0),
+        dataset.static["race_distance_m"].to_numpy(dtype=float),
+    ) / (dataset.static["race_distance_m"].to_numpy(dtype=float) / 1_000)
     np.testing.assert_allclose(pace, expected)
 
 
 def test_riegel_baseline_falls_back_to_the_mean_pace() -> None:
-    ds = make_dataset()
-    static = ds.static.assign(riegel_ref_time_s=math.nan)
-    no_reference = RaceDataset(ds.seqs, static, ds.y, ds.meta)
-    pace = RiegelBaseline().fit(ds).predict(no_reference)
-    np.testing.assert_allclose(pace, ds.y.mean())
+    dataset = make_dataset()
+    static = dataset.static.assign(riegel_ref_time_s=math.nan)
+    no_reference = RaceDataset(dataset.run_sequences, static, dataset.paces_s_per_km, dataset.meta)
+    pace = RiegelBaseline().fit(dataset).predict(no_reference)
+    np.testing.assert_allclose(pace, dataset.paces_s_per_km.mean())
 
 
 @pytest.mark.parametrize("model", [RidgeBaseline(), GradientBoostingBaseline()])
 def test_tabular_models_learn_the_signal(model: RaceModel) -> None:
     train, test = make_dataset(seed=1), make_dataset(seed=2)
-    error = np.abs(model.fit(train).predict(test) - test.y).mean()
-    assert error < np.abs(test.y - train.y.mean()).mean() / 2  # beats predicting the mean
+    error = np.abs(model.fit(train).predict(test) - test.paces_s_per_km).mean()
+    assert (
+        error < np.abs(test.paces_s_per_km - train.paces_s_per_km.mean()).mean() / 2
+    )  # beats predicting the mean
 
 
 def test_tabular_model_must_be_fitted() -> None:

@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -26,7 +27,7 @@ class _TinySource(ActivitySource):
             return None
         return Activity(
             athlete_id,
-            pd.Timestamp(row["day"]).to_pydatetime(),
+            datetime.fromisoformat(row["day"]),
             ActivityType.RUN,
             distance_m=float(row["km"]) * 1_000,
         )

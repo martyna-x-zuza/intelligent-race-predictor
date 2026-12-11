@@ -10,6 +10,10 @@ default:
 install:
     pip install -e ".[dev]"
 
+# Install the exact versions pinned in uv.lock, with all extras (needs uv)
+sync:
+    uv sync --locked --all-extras
+
 # Lint and check formatting (ruff)
 lint:
     ruff check .
